@@ -2,25 +2,88 @@ import pygame as pg
 from camera import Camera
 from settings import *
 
+@njit(inline='always')
+def is_solid(world_voxel, wx, wy, wz):
+    if wy < 0:
+        return True
+    if wy >= WORLD_H * CHUNK_SIZE:
+        return False
+    if wx < 0 or wz < 0 or wx >= WORLD_W * CHUNK_SIZE or wz >= WORLD_D * CHUNK_SIZE:
+        return True
+
+    cx = wx // CHUNK_SIZE
+    cy = wy // CHUNK_SIZE
+    cz = wz // CHUNK_SIZE
+
+    chunk_index = cx + WORLD_W * cz + WORLD_AREA * cy
+    lx = wx % CHUNK_SIZE
+    ly = wy % CHUNK_SIZE
+    lz = wz % CHUNK_SIZE
+    voxel_index = lx + CHUNK_SIZE * lz + CHUNK_AREA * ly
+
+    return world_voxel[chunk_index, voxel_index] != 0
+
+@njit(inline='always')
+def box_hits(world_voxels, x0, y0, z0, x1, y1, z1):
+    eps = 1e-4
+    ix0 = int(math.floor(x0 + eps))
+    iy0 = int(math.floor(y0 + eps))
+    iz0 = int(math.floor(z0 + eps))
+    ix1 = int(math.floor(x1 - eps))
+    iy1 = int(math.floor(y1 - eps))
+    iz1 = int(math.floor(z1 - eps))
+
+    for wy in range(iy0, iy1 + 1):
+        for wz in range(iz0, iz1 + 1):
+            for wx in range(ix0, ix1 + 1):
+                if is_solid(world_voxels, wx, wy, wz):
+                    return True
+    return False
+
+@njit
+def highest_solid(world_voxels, wx, wz):
+    for wy in range(WORLD_H * CHUNK_SIZE - 1, -1, -1):
+        if is_solid(world_voxels, wx, wy, wz):
+            return wy
+    return -1
+
+def approcah(current, target, step):
+    if current < target:
+        return min(current + step, target)
+    return max(current - step, target)
 
 class Player(Camera):
     def __init__(self, app, position=PLAYER_POS, yaw=-90, pitch=0):
         self.app = app
         super().__init__(position, yaw, pitch)
 
+        self.velocity = glm.vec3(0.0)
+        self.on_ground = False
+        self.flying = False
+        self.sprinting = False
+        self.spawned = False
+
     def update(self):
+        if not self.spawned:
+            self.spawn_on_ground()
         self.keyboard_control()
         self.mouse_control()
         super().update()
 
     def handle_event(self, event):
-        # adding and removing voxels with clicks
         if event.type == pg.MOUSEBUTTONDOWN:
             voxel_handler = self.app.scene.world.voxel_handler
             if event.button == 1:
                 voxel_handler.set_voxel()
             if event.button == 3:
                 voxel_handler.switch_mode()
+
+        if event.type == pg.KEYUP:
+            if event.key == pg.K_f:
+                self.flying = not self.flying
+                self.velocity = glm.vec3(0.0)
+            elif event.key == pg.K_r:
+                self.spawn_on_ground()
 
     def mouse_control(self):
         mouse_dx, mouse_dy = pg.mouse.get_rel()
@@ -31,16 +94,150 @@ class Player(Camera):
 
     def keyboard_control(self):
         key_state = pg.key.get_pressed()
-        vel = PLAYER_SPEED * self.app.delta_time
+        dt = min(self.app.delta_time * 0.001, MAX_DELTA_TIME)
+
+        forward = glm.vec3(glm.cos(self.yaw), 0.0, glm.sin(self.yaw))
+        right = glm.vec3(-glm.sin(self.yaw), 0.0, glm.cos(self.yaw))
+
+        wish = glm.vec3(0.0)
         if key_state[pg.K_w]:
-            self.move_forward(vel)
+            wish += forward
         if key_state[pg.K_s]:
-            self.move_back(vel)
+            wish -= forward
         if key_state[pg.K_d]:
-            self.move_right(vel)
+            wish += right
         if key_state[pg.K_a]:
-            self.move_left(vel)
+            wish -= right
+        if glm.length(wish) > 1e-6:
+            wish = glm.normalize(wish)
+
+        vertical = 0.0
         if key_state[pg.K_q]:
-            self.move_up(vel)
+            vertical += 1.0
         if key_state[pg.K_e]:
-            self.move_down(vel)
+            vertical -= 1.0
+
+        self.sprinting = key_state[pg.K_LSHIFT] or key_state[pg.K_RSHIFT]
+        self.apply_physics(dt, wish, jump=key_state[pg.K_SPACE], vertical=vertical)
+
+    def apply_physics(self, dt, wish, jump=False, vertical=0.0):
+        if dt <= 0.0:
+            return
+
+        if self.flying:
+            speed = FLY_SPEED
+            self.velocity = glm.vec3(wish.x * speed, vertical * speed, wish.z * speed)
+            self.position += self.velocity * dt
+            self.on_ground = False
+            return
+
+        was_on_ground = self.on_ground
+
+        speed = SPRINT_SPEED if self.sprinting else WALK_SPEED
+        accel = (GROUND_ACCEL if self.on_ground else AIR_ACCEL) * dt
+        self.velocity.x = approcah(self.velocity.x, wish.x * speed, accel)
+        self.velocity.z = approcah(self.velocity.z, wish.z * speed, accel)
+
+        if jump and self.on_ground:
+            self.velocity.y = JUMP_SPEED
+            self.on_ground = False
+
+        self.velocity.y = max(self.velocity.y - GRAVITY * dt, -TERMINAL_VELOCITY)
+
+        blocked = self.move(self.velocity * dt)
+
+        if AUTO_JUMP and blocked and was_on_ground and glm.length(wish) > 0.1:
+            probe = self.position + glm.vec3(wish.x * 0.5, 1.0, wish.z * 0.5)
+            if self.is_free(probe):
+                self.velocity.y = JUMP_SPEED
+                self.on_ground = False
+
+
+    def move(self, delta):
+        steps = 1 + int(max(abs(delta.x), abs(delta.y), abs(delta.z)) / MAX_SUBSTEP)
+        dx, dy, dz = delta.x / steps, delta.y / steps, delta.z / steps
+
+        world_voxels = self.app.scene.world.voxels
+        half = PLAYER_WIDTH * 0.5
+        blocked = False
+        landed = False
+
+        for _ in range(steps):
+            if dx:
+                before = self.position.x
+                self.position.x += dx
+                if self.collides(world_voxels):
+                    if dx > 0.0:
+                        self.position.x = math.floor(self.position.x + half) - half
+                    else:
+                        self.position.x = math.floor(self.position.x - half) + 1.0 + half
+                    if self.collides(world_voxels):
+                        self.position.x = before
+                    self.velocity.x = 0.0
+                    blocked = True
+
+            if dz:
+                before = self.position.z
+                self.position.z += dz
+                if self.collides(world_voxels):
+                    if dz > 0.0:
+                        self.position.z = math.floor(self.position.z + half) - half
+                    else:
+                        self.position.z = math.floor(self.position.z - half) + 1.0 + half
+                    if self.collides(world_voxels):
+                        self.position.z = before
+                    self.velocity.z = 0.0
+                    blocked = True
+
+            if dy:
+                before = self.position.y
+                self.position.y += dy
+                if self.collides(world_voxels):
+                    feet = self.position.y - EYE_HEIGHT
+                    if dy > 0.0:
+                        self.position.y = (math.floor(feet + PLAYER_HEIGHT) - PLAYER_HEIGHT + EYE_HEIGHT)
+                    else:
+                        self.position.y = math.floor(feet) + 1.0 + EYE_HEIGHT
+                        landed = True
+                    if self.collides(world_voxels):
+                        self.position.y = before
+                    self.velocity.y = 0
+
+        self.on_ground = landed
+        return blocked
+
+    def collides(self, world_voxels):
+        x0, y0, z0, x1, y1, z1 = self.box(self.position)
+        return box_hits(world_voxels, x0, y0, z0, x1, y1, z1)
+
+    def is_free(self, position):
+        x0, y0, z0, x1, y1, z1 = self.box(position)
+        return not box_hits(self.app.scene.world.voxels, x0, y0, z0, x1, y1, z1)
+
+    def box(self, position):
+        half = PLAYER_WIDTH * 0.5
+        feet = position.y - EYE_HEIGHT
+        return (position.x - half, feet, position.z - half, position.x + half, feet + PLAYER_HEIGHT, position.z + half)
+
+    def spawn_on_ground(self, x=None, z=None):
+        world_voxels = self.app.scene.world.voxels
+        x = self.position.x if x is None else x
+        z = self.position.z if z is None else z
+
+        half = PLAYER_WIDTH * 0.5
+        top = -1
+        for wx in (int(math.floor(x - half + 1e-4)), int(math.floor(x + half - 1e-4))):
+            for wz in (int(math.floor(z - half + 1e-4)), int(math.floor(z + half - 1e-4))):
+                top = max(top, highest_solid(world_voxels, wx, wz))
+
+        self.position = glm.vec3(x, top + 1 + EYE_HEIGHT, z)
+
+        for _ in range(8):
+            if not self.collides(world_voxels):
+                break
+            self.position.y += 1.0
+
+        self.velocity = glm.vec3(0.0)
+        self.on_ground = True
+        self.spawned = True
+                
