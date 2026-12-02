@@ -47,7 +47,21 @@ def highest_solid(world_voxels, wx, wz):
             return wy
     return -1
 
-def approcah(current, target, step):
+@njit
+def footprint_top(world_voxels, x, z, half):
+    x0 = int(math.floor(x - half + 1e-4))
+    x1 = int(math.floor(x + half - 1e-4))
+    z0 = int(math.floor(z - half + 1e-4))
+    z1 = int(math.floor(z + half - 1e-4))
+    top = -1
+    for wx in range(x0, x1 + 1):
+        for wz in range(z0, z1 + 1):
+            t = highest_solid(world_voxels, wx, wz)
+            if t > top:
+                top = t
+    return top
+
+def approach(current, target, step):
     if current < target:
         return min(current + step, target)
     return max(current - step, target)
@@ -61,11 +75,13 @@ class Player(Camera):
         self.on_ground = False
         self.flying = False
         self.sprinting = False
+        self.swimming = False
         self.spawned = False
 
     def update(self):
         if not self.spawned:
             self.spawn_on_ground()
+        self.swimming = self.in_water()
         self.keyboard_control()
         self.mouse_control()
         super().update()
@@ -112,10 +128,11 @@ class Player(Camera):
             wish = glm.normalize(wish)
 
         vertical = 0.0
-        if key_state[pg.K_q]:
-            vertical += 1.0
-        if key_state[pg.K_e]:
-            vertical -= 1.0
+        if self.flying:
+            if key_state[pg.K_q]:
+                vertical += 1.0
+            if key_state[pg.K_e]:
+                vertical -= 1.0
 
         self.sprinting = key_state[pg.K_LSHIFT] or key_state[pg.K_RSHIFT]
         self.apply_physics(dt, wish, jump=key_state[pg.K_SPACE], vertical=vertical)
@@ -131,12 +148,19 @@ class Player(Camera):
             self.on_ground = False
             return
 
+        world_voxels = self.app.scene.world.voxels
+        self.swimming = self.in_water(world_voxels)
+
+        if self.swimming:
+            self.swim(dt, wish, jump)
+            return
+
         was_on_ground = self.on_ground
 
         speed = SPRINT_SPEED if self.sprinting else WALK_SPEED
         accel = (GROUND_ACCEL if self.on_ground else AIR_ACCEL) * dt
-        self.velocity.x = approcah(self.velocity.x, wish.x * speed, accel)
-        self.velocity.z = approcah(self.velocity.z, wish.z * speed, accel)
+        self.velocity.x = approach(self.velocity.x, wish.x * speed, accel)
+        self.velocity.z = approach(self.velocity.z, wish.z * speed, accel)
 
         if jump and self.on_ground:
             self.velocity.y = JUMP_SPEED
@@ -152,6 +176,28 @@ class Player(Camera):
                 self.velocity.y = JUMP_SPEED
                 self.on_ground = False
 
+
+    def in_water(self, world_voxels=None):
+        if world_voxels is None:
+            world_voxels = self.app.scene.world.voxels
+        if self.position.y - EYE_HEIGHT >= WATER_LINE:
+            return False
+        return footprint_top(world_voxels, self.position.x, self.position.z, PLAYER_WIDTH * 0.5) < WATER_LINE
+
+    def swim(self, dt, wish, jump):
+        speed = SWIM_SPRINT_SPEED if self.sprinting else SWIM_SPEED
+        accel = SWIM_ACCEL * dt
+        self.velocity.x = approach(self.velocity.x, wish.x * speed, accel)
+        self.velocity.z = approach(self.velocity.z, wish.z * speed, accel)
+
+        feet = self.position.y - EYE_HEIGHT
+        if jump and WATER_CLIMB and feet >= WATER_LINE - 0.5:
+            self.velocity.y = WATER_JUMP_SPEED
+        else:
+            target = SWIM_UP_SPEED if jump else -SINK_SPEED
+            self.velocity.y = approach(self.velocity.y, target, SWIM_VERTICAL_ACCEL * dt)
+
+        self.move(self.velocity * dt)
 
     def move(self, delta):
         steps = 1 + int(max(abs(delta.x), abs(delta.y), abs(delta.z)) / MAX_SUBSTEP)
