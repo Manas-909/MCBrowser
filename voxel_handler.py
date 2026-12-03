@@ -28,6 +28,7 @@ class VoxelHandler:
                 _, voxel_index, _, chunk = result
                 chunk.voxels[voxel_index] = self.new_voxel_id
                 chunk.mesh.rebuild()
+                self.last_change = tuple(int(v) for v in self.voxel_world_pos + self.voxel_normal)
 
                 # was it an empty chunk
                 if chunk.is_empty:
@@ -63,6 +64,7 @@ class VoxelHandler:
 
             self.chunk.mesh.rebuild()
             self.rebuild_adjacent_chunks()
+            self.last_change = tuple(int(v) for v in self.voxel_world_pos)
 
     def set_voxel(self):
         if self.interaction_mode:

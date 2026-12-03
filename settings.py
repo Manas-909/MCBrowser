@@ -2,14 +2,22 @@ from numba import njit
 import numpy as np
 import glm
 import math
+from screeninfo import get_monitors
 
 # OpenGL settings
 MAJOR_VER, MINOR_VER = 3, 3
 DEPTH_SIZE = 24
 NUM_SAMPLES = 1  # antialiasing
 
-WIDTH = 1400
-HEIGHT = 700
+# Screen resolution
+screens = get_monitors()
+if screens:
+    screen = screens[0]
+
+    WIDTH = screen.width
+    HEIGHT = screen.height
+else:
+    WIDTH, HEIGHT = 1400, 700
 
 # resolution
 WIN_RES = glm.vec2(WIDTH, HEIGHT)
@@ -117,3 +125,13 @@ HOTBAR_SLOTS_PX = 0.045
 HOTBAR_SLOTS_MIN_PX = 28
 HOTBAR_SLOTS_MAX_PX = 48
 HOTBAR_ALPHA = 0.86
+
+# Minimap
+MINIMAP_ENABLED = True
+MINIMAP_SIZE = 0.22
+MINIMAP_SIZE_MIN_PX = 28
+MINIMAP_SIZE_MAX_PX = 230
+MINIMAP_MARGIN = 0.14
+MINIMAP_ZOOM = 144.0
+MINIMAP_ALPHA = 0.92
+MINIMAP_HILL_SHADE = 0.085

@@ -6,7 +6,8 @@ from shader_program import ShaderProgram
 from scene import Scene
 from player import Player
 from textures import Textures
-from hotbar import Hotbar 
+from hotbar import Hotbar
+from minimap import Minimap
 
 class VoxelEngine:
     def __init__(self):
@@ -39,6 +40,7 @@ class VoxelEngine:
         self.shader_program = ShaderProgram(self)
         self.scene = Scene(self)
         self.hotbar = Hotbar(self)
+        self.minimap = Minimap(self)
 
     def update(self):
         self.delta_time = self.clock.tick()
@@ -48,10 +50,12 @@ class VoxelEngine:
         self.player.update()
         self.shader_program.update()
         self.scene.update()
+        self.minimap.update()
 
     def render(self):
         self.ctx.clear(color=BG_COLOR)
         self.scene.render()
+        self.minimap.render()
         self.hotbar.render()
         pg.display.flip()
 
@@ -61,6 +65,7 @@ class VoxelEngine:
                 self.is_running = False
             self.player.handle_event(event=event)
             self.hotbar.handle_event(event=event)
+            self.minimap.handle_event(event=event)
 
     def run(self):
         while self.is_running:
