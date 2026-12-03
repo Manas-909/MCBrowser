@@ -6,7 +6,7 @@ from shader_program import ShaderProgram
 from scene import Scene
 from player import Player
 from textures import Textures
-
+from hotbar import Hotbar 
 
 class VoxelEngine:
     def __init__(self):
@@ -38,6 +38,7 @@ class VoxelEngine:
         self.player = Player(self)
         self.shader_program = ShaderProgram(self)
         self.scene = Scene(self)
+        self.hotbar = Hotbar(self)
 
     def update(self):
         self.delta_time = self.clock.tick()
@@ -51,6 +52,7 @@ class VoxelEngine:
     def render(self):
         self.ctx.clear(color=BG_COLOR)
         self.scene.render()
+        self.hotbar.render()
         pg.display.flip()
 
     def handle_events(self):
@@ -58,6 +60,7 @@ class VoxelEngine:
             if event.type == pg.QUIT or (event.type == pg.KEYDOWN and event.key == pg.K_ESCAPE):
                 self.is_running = False
             self.player.handle_event(event=event)
+            self.hotbar.handle_event(event=event)
 
     def run(self):
         while self.is_running:

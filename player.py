@@ -170,6 +170,9 @@ class Player(Camera):
 
         blocked = self.move(self.velocity * dt)
 
+        if self.velocity.y < -WATER_ENTRY_SPEED and self.in_water(world_voxels):
+            self.velocity.y = -WATER_ENTRY_SPEED
+
         if AUTO_JUMP and blocked and was_on_ground and glm.length(wish) > 0.1:
             probe = self.position + glm.vec3(wish.x * 0.5, 1.0, wish.z * 0.5)
             if self.is_free(probe):
@@ -190,14 +193,28 @@ class Player(Camera):
         self.velocity.x = approach(self.velocity.x, wish.x * speed, accel)
         self.velocity.z = approach(self.velocity.z, wish.z * speed, accel)
 
-        feet = self.position.y - EYE_HEIGHT
-        if jump and WATER_CLIMB and feet >= WATER_LINE - 0.5:
-            self.velocity.y = WATER_JUMP_SPEED
-        else:
-            target = SWIM_UP_SPEED if jump else -SINK_SPEED
-            self.velocity.y = approach(self.velocity.y, target, SWIM_VERTICAL_ACCEL * dt)
+        self.velocity.y = max(self.velocity.y, -WATER_ENTRY_SPEED)
 
-        self.move(self.velocity * dt)
+        feet = self.position.y - EYE_HEIGHT
+        floating = feet >= WATER_LINE - FLOAT_DEPTH
+
+        if jump:
+            if floating:
+                self.velocity.y = 0.0
+            else:
+                self.velocity.y = approach(self.velocity.y, SWIM_UP_SPEED, SWIM_VERTICAL_ACCEL * dt)
+
+        else:
+            self.velocity.y = approach(self.velocity.y, -SINK_SPEED, SWIM_VERTICAL_ACCEL * dt)
+
+        blocked = self.move(self.velocity * dt)
+
+        if (WATER_CLIMB and jump and blocked and feet >= WATER_LINE - 0.6 and glm.length(wish) > 0.1):
+            probe = self.position + glm.vec3(wish.x * 0.5, WATER_CLIMB_HEIGHT, wish.z * 0.5)
+
+            if self.is_free(probe):
+                self.velocity.y = WATER_JUMP_SPEED
+                self.move(glm.vec3(0.0, self.velocity.y * dt, 0.0))
 
     def move(self, delta):
         steps = 1 + int(max(abs(delta.x), abs(delta.y), abs(delta.z)) / MAX_SUBSTEP)
