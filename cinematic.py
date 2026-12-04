@@ -13,6 +13,78 @@ def smoothstep(t):
     t = glm.clamp(t, 0.0, 1.0)
     return t * t * (3.0 - 2.0 * t)
 
+@njit(cache=True)
+def highest_near(world_voxels, x, z, radius):
+    x0 = max(int(math.floor(x - radius)), 0)
+    x1 = min(int(math.floor(x + radius)), WORLD_W * CHUNK_SIZE - 1)
+    z0 = max(int(math.floor(z - radius)), 0)
+    z1 = min(int(math.floor(z + radius)), WORLD_D * CHUNK_SIZE - 1)
+
+    top = -1
+    for wx in range(x0, x1 + 1):
+        for wz in range(z0, z1 + 1):
+            column = highest_solid(world_voxels, wx, wz)
+            if column > top:
+                top = column
+    return top
+
+@njit(cache=True)
+def ray_reach(world_voxels, x, y, z, dx, dy, dz, limit, radius, step):
+    reach = 0.0
+    while reach < limit:
+        px = x + dx * reach
+        py = y + dy * reach
+        pz = z + dz * reach
+        if box_hits(world_voxels, px - radius, py - radius, pz - radius, px + radius, py + radius, pz + radius):
+            low = max(reach - step, 0.0)
+            high = reach
+            for _ in range(4):
+                middle = 0.5 * (low + high)
+                px = x + dx * middle
+                py = y + dy * middle
+                pz = z + dz * middle
+                if box_hits(world_voxels, px - radius, py - radius, pz - radius, px + radius, py + radius, pz + radius):
+                    high = middle
+                else:
+                    low = middle
+            return low
+        reach += step
+    return limit
+
+@njit(cache=True)
+def clear_reach(world_voxels, x, y, z, dx, dy, dz, limit, radius, step, spread):
+    ax, ay, az = 1.0, 0.0, 0.0
+    if abs(dx) > 0.9:
+        ax, ay, az = 0.0, 1.0, 0.0
+
+    ux = dy * az - dz * ay
+    uy = dz * ax - dx * az
+    uz = dx * ay - dy * ax
+    length = math.sqrt(ux * ux + uy * uy + uz * uz)
+    if length < 1e-6:
+        return ray_reach(world_voxels, x, y, z, dx, dy, dz, limit, radius, step)
+    ux, uy, uz = ux / length, uy / length, uz / length
+
+    vx = dy * uz - dz * uy
+    vy = dz * ux - dx * uz
+    vz = dx * uy - dy * ux
+
+    best = ray_reach(world_voxels, x, y, z, dx, dy, dz, limit, radius, step)
+    for i in range(8):
+        angle = i * math.pi / 4.0
+        c = math.cos(angle) * spread
+        f = math.sin(angle) * spread
+        px = dx + c * ux + f * vx
+        py = dy + c * uy + f * vy
+        pz = dz + c * uz + f * vz
+
+        length = math.sqrt(px * px, py * py, pz * pz)
+        reach = ray_reach(world_voxels, x, y, z, px / length, py / length, pz / length, limit, radius, step)
+
+        if reach < best:
+            best = reach
+    return best
+
 class Cinematic:
     def __init__(self, app):
         self.app = app
@@ -23,6 +95,7 @@ class Cinematic:
         self.elapsed = 0.0
         self.focus = glm.vec3(0.0)
         self.shots = []
+        self.shot = -1
         self.program = self.get_program()
         self.vao = self.get_vao()
 
@@ -108,6 +181,8 @@ class Cinematic:
 
         self.saved = None
         self.active = False
+        self.shot = -1
+        self.floor = None
 
     def plan(self):
         player = self.app.player
@@ -150,6 +225,14 @@ class Cinematic:
     def total_seconds(self):
         return sum(duration for duration, _ in self.shots)
 
+    def shot_index(self, elapsed):
+        cycle = elapsed % self.total_seconds()
+        for index, (duration, _) in enumerate(self.shots):
+            if cycle < duration:
+                return index
+            cycle -= duration
+        return len(self.shots) - 1
+
     def pose(self, elapsed):
         cycle = elapsed % self.total_seconds()
         for duration, shot in self.shots:
@@ -165,18 +248,30 @@ class Cinematic:
             return
 
         self.elapsed += dt
-        position, target = self.pose(self.elapsed)
-        self.place(position, target)
+        index = self.shot_index(self.elapsed)
 
-    def place(self, position, target):
+        if index != self.shot:
+            self.shot = index
+            self.floor = None
+
+        position, target = self.pose(self.elapsed)
+        self.place(position, target, dt)
+
+    def place(self, position, target, dt):
         player = self.app.player
 
         x = float(glm.clamp(position.x, EDGE, WORLD_BLOCKS - EDGE))
         z = float(glm.clamp(position.z, EDGE, WORLD_BLOCKS - EDGE))
         y = float(position.y)
 
-        ground = highest_solid(self.voxels, int(x), int(z))
-        y = max(y, ground + CINEMATIC_CLEARANCE)
+        wanted = (float(ground_near(self.voxels, x, z, CINEMATIC_LOOKAHEAD)) + CINEMATIC_CLEARANCE)
+
+        if self.floor is None:
+            self.floor = wanted
+        else:
+            speed = CINEMATIC_RISE if wanted > self.floor else CINEMATIC_FALL
+            self.floor = float(approach(self.floor, wanted, speed * dt))
+        y = max(y, self.floor)
 
         player.position = glm.vec3(x, y, z)
 

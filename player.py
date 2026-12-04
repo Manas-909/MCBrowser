@@ -78,6 +78,18 @@ class Player(Camera):
         self.swimming = False
         self.spawned = False
 
+    def body_box(self):
+        half = PLAYER_WIDTH * 0.5
+        feet = self.position.y - EYE_HEIGHT
+        return (self.position.x - half, feet, self.position.z - half, self.position.x + half, feet + PLAYER_HEIGHT, self.position.z + half)
+
+    def would_stand_in(self, voxel_world_pos):
+        eps = 1e-3
+        x0, y0, z0, x1, y1, z1 = self.body_box()
+        bx, by, bz = (float(voxel_world_pos[0]), float(voxel_world_pos[1]), float(voxel_world_pos[2]))
+
+        return (x0 < bx + 1.0 - eps and x1 > bx + eps and y0 < by + 1.0 - eps and y1 > by + eps and z0 < bz + 1.0 - eps and z1 > bz + eps)
+
     def update(self):
         if not self.spawned:
             self.spawn_on_ground()

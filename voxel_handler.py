@@ -28,6 +28,8 @@ class VoxelHandler:
             # is the new place empty?
             if not result[0]:
                 _, voxel_index, _, chunk = result
+                if self.app.player.would_stand_in(self.voxel_world_pos + self.voxel_normal):
+                    return
                 chunk.voxels[voxel_index] = self.new_voxel_id
                 chunk.mesh.rebuild()
                 self.last_change = tuple(int(v) for v in self.voxel_world_pos + self.voxel_normal)
