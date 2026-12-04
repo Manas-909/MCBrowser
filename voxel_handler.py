@@ -18,6 +18,8 @@ class VoxelHandler:
         self.interaction_mode = 0  # 0: remove voxel   1: add voxel
         self.new_voxel_id = DIRT
 
+        self.last_change = None
+
     def add_voxel(self):
         if self.voxel_id:
             # check voxel id along normal

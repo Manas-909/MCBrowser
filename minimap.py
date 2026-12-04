@@ -16,7 +16,7 @@ BLOCK_COLORS = np.array([
     (0.93, 0.95, 0.98),         
     (0.93, 0.60, 0.72),
     (0.44, 0.31, 0.20),  
-], dtype=64)
+], dtype='f4')
 
 WATER_SHALLOW = np.array((0.32, 0.66, 0.80), dtype='f4')
 WATER_DEEP = np.array((0.10, 0.30, 0.62), dtype='f4')
@@ -110,7 +110,7 @@ class Minimap:
         self.texture.use(location=3)
 
         self.vao.render(mgl.TRIANGLE_STRIP)
-        self.ctx.enable(frags=mgl.DEPTH_TEST | mgl.CULL_FACE)
+        self.ctx.enable(flags=mgl.DEPTH_TEST | mgl.CULL_FACE)
 
     @staticmethod
     def size_px(window_height):
@@ -137,8 +137,8 @@ class Minimap:
 
     def paint_region(self, x0, x1, z0, z1):
         h = self.height.astype('f4')
-        xs = np.arrange(x0, x1)
-        zs = np.arrange(z0, z1)
+        xs = np.arange(x0, x1)
+        zs = np.arange(z0, z1)
 
         left = h[np.clip(xs - 1, 0, COLUMNS_X - 1)][:, zs]
         right = h[np.clip(xs + 1, 0, COLUMNS_X - 1)][:, zs]
@@ -169,7 +169,7 @@ class Minimap:
         z0, z1 = max(wz - 1, 0), min(wz + 2, COLUMNS_Z)
         patch = self.paint_region(x0, x1, z0, z1)
         self.colours[x0:x1, z0:z1] = patch
-        self.texture.write(patch.transpose(1, 0, 2).tobyte(), viewport=(x0, z0, x1 - x0, z1 - z0))
+        self.texture.write(patch.transpose(1, 0, 2).tobytes(), viewport=(x0, z0, x1 - x0, z1 - z0))
 
     def update(self):
         handler = self.app.scene.world.voxel_handler
