@@ -1,0 +1,192 @@
+from settings import *
+import moderngl as mgl
+import numpy as np
+import pygame as pg
+import glm
+from camera import Camera
+from player import highest_solid, approach
+
+WORLD_BLOCKS = WORLD_W * CHUNK_SIZE
+EDGE = 3.0
+
+def smoothstep(t):
+    t = glm.clamp(t, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+class Cinematic:
+    def __init__(self, app):
+        self.app = app
+        self.ctx = app.ctx
+        self.active = False
+        self.bars = 0.0
+        self.saved = None
+        self.elapsed = 0.0
+        self.focus = glm.vec3(0.0)
+        self.shots = []
+        self.program = self.get_program()
+        self.vao = self.get_vao()
+
+    def get_program(self):
+        with open('shaders/cinematic.vert') as file:
+            vertex_shader = file.read()
+
+        with open('shaders/cinematic.frag') as file:
+            fragment_shader = file.read()
+
+        return self.ctx.program(vertex_shader=vertex_shader, fragment_shader=fragment_shader)
+
+    def get_vao(self):
+        vertices = np.array([-1, -1, 1, -1, -1, 1, 1, 1], dtype='f4')
+        vbo = self.ctx.buffer(vertices)
+        return self.ctx.vertex_array(self.program, [(vbo, '2f', 'in_position')])
+
+    def render(self, size=None):
+        if self.bars <= 0.001:
+            return
+
+        size = size if size is not None else self.ctx.screen.size
+
+        self.ctx.disable(flags=mgl.DEPTH_TEST | mgl.CULL_FACE)
+        self.program['u_res'].value = size
+        self.program['u_bars'].value = self.bars
+        self.program['u_letterbox'].value = CINEMATIC_LETTERBOX
+        self.vao.render(mgl.TRIANGLE_STRIP)
+        self.ctx.enable(flags=mgl.DEPTH_TEST | mgl.CULL_FACE)
+
+    def covering(self):
+        return self.active or self.bars > 0.02
+
+    def handle_event(self, event):
+        if event.type == pg.KEYDOWN and event.key == pg.K_c:
+            self.toggle()
+
+    def toggle(self):
+        if self.active:
+            self.exit()
+        else:
+            self.enter()
+        return self.active
+
+    def enter(self):
+        if self.active:
+            return
+
+        player = self.app.player
+        self.saved = {
+            'position' : glm.vec3(player.position),
+            'yaw' : player.yaw,
+            'pitch' : player.pitch,
+            'velocity' : glm.vec3(player.velocity),
+            'on_ground' : player.on_ground,
+            'flying' : player.flying,
+            'swimming': player.swimming,
+            'sprinting' : player.sprinting,
+        }
+
+        self.elapsed = 0.0
+        self.plan()
+        self.active = True
+
+        self.app.scene.world.voxel_handler.voxel_id = 0
+
+    def exit(self):
+        if not self.active:
+            return
+
+        player = self.app.player
+        state = self.saved
+
+        player.position = glm.vec3(state['position'])
+        player.yaw = state['yaw']
+        player.pitch = state['pitch']
+        player.velocity = glm.vec3(state['velocity'])
+        player.on_ground = state['on_ground']
+        player.flying = state['flying']
+        player.swimming = state['swimming']
+        player.sprinting = state['sprinting']
+        Camera.update(player)
+
+        self.saved = None
+        self.active = False
+
+    def plan(self):
+        player = self.app.player
+        self.voxels = self.app.scene.world.voxels
+
+        px, pz = float(player.position.x), float(player.position.z)
+        yaw = float(player.yaw)
+
+        fx = float(glm.clamp(px + glm.cos(yaw) * 22.0, EDGE, WORLD_BLOCKS - EDGE))
+        fz = float(glm.clamp(pz + glm.sin(yaw) * 22.0, EDGE, WORLD_BLOCKS - EDGE))
+        ground = highest_solid(self.voxels, int(fx), int(fz))
+        self.focus = glm.vec3(fx, max(float(ground), WATER_LINE) + 5.0, fz)
+
+        centre = self.focus
+        radius = CINEMATIC_RADIUS
+        start = yaw + glm.radians(130.0)
+
+        def offset(angle, distance, height):
+            return centre + glm.vec3(glm.cos(angle) * distance, height, glm.sin(angle) * distance)
+
+        def orbit(t):
+            angle = start + t * glm.radians(160.0)
+            height = 13.0 + 4.0 * glm.sin(t * glm.pi())
+            return offset(angle, radius, height), centre
+
+        def dolly(t):
+            ease = smoothstep(t)
+            distance = radius * 1.9 + (radius * 0.55 - radius * 1.9) * ease
+            height = 11.0 + (5.0 - 11.0) * ease
+            return offset(start + glm.radians(70.0), distance, height), centre
+
+        def crane(t):
+            ease = smoothstep(t)
+            angle = start + glm.radians(70.0) + ease * glm.radians(35.0)
+            height = 2.0 + 26.0 * ease
+            return offset(angle, radius * 0.45, height), centre
+
+        self.shots = [(CINEMATIC_ORBIT_SECONDS, orbit), (CINEMATIC_DOLLY_SECONDS, dolly), (CINEMATIC_CRANE_SECONDS, crane)]
+
+    def total_seconds(self):
+        return sum(duration for duration, _ in self.shots)
+
+    def pose(self, elapsed):
+        cycle = elapsed % self.total_seconds()
+        for duration, shot in self.shots:
+            if cycle < duration:
+                return shot(cycle / duration)
+            cycle -= duration
+        return self.shots[-1][1](1.0)
+
+    def update(self, dt):
+        self.bars = approach(self.bars, 1.0 if self.active else 0.0, dt * CINEMATIC_BAR_SPEED)
+
+        if not self.active:
+            return
+
+        self.elapsed += dt
+        position, target = self.pose(self.elapsed)
+        self.place(position, target)
+
+    def place(self, position, target):
+        player = self.app.player
+
+        x = float(glm.clamp(position.x, EDGE, WORLD_BLOCKS - EDGE))
+        z = float(glm.clamp(position.z, EDGE, WORLD_BLOCKS - EDGE))
+        y = float(position.y)
+
+        ground = highest_solid(self.voxels, int(x), int(z))
+        y = max(y, ground + CINEMATIC_CLEARANCE)
+
+        player.position = glm.vec3(x, y, z)
+
+        direction = glm.vec3(target) - player.position
+        length = glm.length(direction)
+        if length > 1e-6:
+            direction /= length
+            player.yaw = glm.atan2(direction.z, direction.x)
+            player.pitch = glm.asin(glm.clamp(direction.y, -1.0, 1.0))
+
+        Camera.update(player)
+
+        
