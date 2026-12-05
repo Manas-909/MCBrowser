@@ -4,7 +4,7 @@ import numpy as np
 import pygame as pg
 import glm
 from camera import Camera
-from player import highest_solid, approach
+from player import highest_solid, box_hits, approach
 
 WORLD_BLOCKS = WORLD_W * CHUNK_SIZE
 EDGE = 3.0
@@ -78,7 +78,7 @@ def clear_reach(world_voxels, x, y, z, dx, dy, dz, limit, radius, step, spread):
         py = dy + c * uy + f * vy
         pz = dz + c * uz + f * vz
 
-        length = math.sqrt(px * px, py * py, pz * pz)
+        length = math.sqrt(px * px + py * py + pz * pz)
         reach = ray_reach(world_voxels, x, y, z, px / length, py / length, pz / length, limit, radius, step)
 
         if reach < best:
@@ -96,6 +96,8 @@ class Cinematic:
         self.focus = glm.vec3(0.0)
         self.shots = []
         self.shot = -1
+        self.arm = None
+        self.history = [] 
         self.program = self.get_program()
         self.vao = self.get_vao()
 
@@ -182,7 +184,8 @@ class Cinematic:
         self.saved = None
         self.active = False
         self.shot = -1
-        self.floor = None
+        self.arm = None
+        self.history = []
 
     def plan(self):
         player = self.app.player
@@ -193,7 +196,7 @@ class Cinematic:
 
         fx = float(glm.clamp(px + glm.cos(yaw) * 22.0, EDGE, WORLD_BLOCKS - EDGE))
         fz = float(glm.clamp(pz + glm.sin(yaw) * 22.0, EDGE, WORLD_BLOCKS - EDGE))
-        ground = highest_solid(self.voxels, int(fx), int(fz))
+        ground = highest_near(self.voxels, fx, fz, CINEMATIC_FOCUS_CLEAR)
         self.focus = glm.vec3(fx, max(float(ground), WATER_LINE) + 5.0, fz)
 
         centre = self.focus
@@ -252,10 +255,42 @@ class Cinematic:
 
         if index != self.shot:
             self.shot = index
-            self.floor = None
+            self.arm = None
+            self.history = []
 
         position, target = self.pose(self.elapsed)
         self.place(position, target, dt)
+
+    def reach(self, target, direction, distance):
+        free = float(clear_reach(self.voxels, float(target.x), float(target.y), float(target.z), float(direction.x), float(direction.y), float(direction.z), distance + CINEMATIC_ARM_RADIUS, CINEMATIC_ARM_RADIUS,CINEMATIC_ARM_STEP, CINEMATIC_ARM_SPREAD))
+
+        hard = float(ray_reach(self.voxels, float(target.x), float(target.y), float(target.z), float(direction.x), float(direction.y), float(direction.z), distance + CINEMATIC_ARM_HARD, CINEMATIC_ARM_HARD, CINEMATIC_ARM_STEP))
+
+        return min(distance, free), min(distance, hard)
+
+    def spring_arm(self, position, target, dt):
+        offset = position - target
+        distance = glm.length(offset)
+        if distance < 1e-4:
+            return position
+
+        direction = offset / distance
+        wanted, hard = self.reach(target, direction, distance)
+
+        self.history.append(wanted)
+        if len(self.history) > CINEMATIC_ARM_MEDIAN:
+            self.history.pop(0)
+        settled = sorted(self.history)[len(self.history) // 2]
+
+        if self.arm is None:
+            self.arm = settled
+        elif settled < self.arm:
+            self.arm = max(settled, self.arm - CINEMATIC_PULL_IN * dt)
+        else:
+            self.arm = min(settled, self.arm + CINEMATIC_PUSH_OUT * dt)
+
+        out = min(self.arm, hard)
+        return glm.vec3(target) + direction * out
 
     def place(self, position, target, dt):
         player = self.app.player
@@ -264,16 +299,7 @@ class Cinematic:
         z = float(glm.clamp(position.z, EDGE, WORLD_BLOCKS - EDGE))
         y = float(position.y)
 
-        wanted = (float(ground_near(self.voxels, x, z, CINEMATIC_LOOKAHEAD)) + CINEMATIC_CLEARANCE)
-
-        if self.floor is None:
-            self.floor = wanted
-        else:
-            speed = CINEMATIC_RISE if wanted > self.floor else CINEMATIC_FALL
-            self.floor = float(approach(self.floor, wanted, speed * dt))
-        y = max(y, self.floor)
-
-        player.position = glm.vec3(x, y, z)
+        player.position = self.spring_arm(glm.vec3(x, y, z), target, dt)
 
         direction = glm.vec3(target) - player.position
         length = glm.length(direction)
